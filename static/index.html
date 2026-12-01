@@ -29,6 +29,10 @@
   .empty h2 { color: var(--text); margin-bottom: 6px; font-size: 20px; }
   footer { background: var(--panel); border-top: 1px solid var(--border); padding: 12px 16px; }
   #composer { max-width: 860px; margin: 0 auto; display: flex; gap: 10px; align-items: flex-end; }
+  #filebar { max-width: 860px; margin: 0 auto 8px; display: none; }
+  #filebar .chip { display: inline-flex; gap: 8px; align-items: center; background: var(--bubble-bot); border: 1px solid var(--border); border-radius: 999px; padding: 5px 12px; font-size: 13px; }
+  #filebar .chip button { border: none; background: transparent; padding: 0 2px; font-size: 14px; color: var(--muted); }
+  .filetag { display: block; font-size: 12.5px; opacity: .85; margin-bottom: 4px; }
   #input { flex: 1; resize: none; max-height: 140px; font: inherit; color: var(--text); background: var(--bubble-bot); border: 1px solid var(--border); border-radius: 12px; padding: 11px 14px; }
   #send { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; padding: 11px 18px; border-radius: 12px; }
   #send:disabled { opacity: .5; cursor: default; }
@@ -56,11 +60,14 @@
 </main>
 
 <footer>
+  <div id="filebar"><span class="chip"><span id="filename"></span><button id="removefile" title="Remove the attached file">✕</button></span></div>
   <div id="composer">
+    <button id="attach" title="Attach a PDF or text file (max 8 MB)">Attach</button>
+    <input type="file" id="fileinput" accept=".pdf,.txt,.md,.csv,.log,.json" hidden>
     <textarea id="input" rows="1" placeholder="Type your message… (Enter to send, Shift+Enter for a new line)"></textarea>
     <button id="send">Send</button>
   </div>
-  <p class="hint">Groq is the reliable default. UnoRouter's free pool is shared and can be busy at peak times — a busy UnoRouter pick falls back to Groq automatically.</p>
+  <p class="hint">Groq is the reliable default. UnoRouter's free pool is shared and can be busy at peak times — a busy UnoRouter pick falls back to Groq automatically. Attach a PDF or text file and ask about it.</p>
 </footer>
 
 <script>
@@ -76,6 +83,32 @@ let thinkingOn = false;
 thinkBtn.addEventListener('click', () => {
   thinkingOn = !thinkingOn;
   thinkBtn.classList.toggle('on', thinkingOn);
+});
+
+// --- File attachment (PDF / text): read as base64, ride along with the turn
+const attachBtn = document.getElementById('attach');
+const fileInput = document.getElementById('fileinput');
+const fileBar = document.getElementById('filebar');
+const fileNameEl = document.getElementById('filename');
+let pendingFile = null;   // {name, data_b64}
+
+attachBtn.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => {
+  const f = fileInput.files[0];
+  fileInput.value = '';
+  if (!f) return;
+  if (f.size > 8 * 1024 * 1024) { showNote('That file is over the 8 MB limit.'); return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    pendingFile = { name: f.name, data_b64: String(reader.result).split(',')[1] };
+    fileNameEl.textContent = 'File: ' + f.name;
+    fileBar.style.display = 'block';
+  };
+  reader.readAsDataURL(f);
+});
+document.getElementById('removefile').addEventListener('click', () => {
+  pendingFile = null;
+  fileBar.style.display = 'none';
 });
 
 async function loadModels() {
@@ -121,11 +154,21 @@ function addBubble(role, text) {
 
 async function send() {
   const text = inputEl.value.trim();
-  if (!text || busy) return;
+  if ((!text && !pendingFile) || busy) return;
   busy = true; sendBtn.disabled = true;
   inputEl.value = ''; inputEl.style.height = 'auto';
-  addBubble('user', text);
-  history.push({ role: 'user', content: text });
+  const userBubble = addBubble('user', text || '(see attached file)');
+  const entry = { role: 'user', content: text };
+  if (pendingFile) {
+    entry.attachment = pendingFile;
+    const tag = document.createElement('span');
+    tag.className = 'filetag';
+    tag.textContent = 'File: ' + pendingFile.name;
+    userBubble.prepend(tag);
+    pendingFile = null;
+    fileBar.style.display = 'none';
+  }
+  history.push(entry);
   const bubble = addBubble('assistant', '');
   let answer = '';      // final answer text (reasoning excluded)
   let reasoned = '';    // reasoning from dedicated delta fields

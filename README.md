@@ -25,6 +25,14 @@ server-side in `.env` and are never exposed to the client.
   trace (dedicated reasoning fields, e.g. GPT-OSS on Groq, or `<think>`
   blocks), it streams into a collapsible "Thinking" panel, separate from
   the answer. Models that don't expose a trace simply answer normally
+- **File attachments** — attach a PDF or text file (`.pdf`, `.txt`,
+  `.md`, `.csv`, `.log`, `.json`; max 8 MB): the server extracts the text
+  (pypdf) and folds it into the prompt, so **every** model can answer
+  questions about the document, and follow-up questions keep the file in
+  context. Extracted text is capped at 40,000 characters. Photos are not
+  supported yet: Groq's current free catalog has no vision model, and
+  UnoRouter's free lane does not pass images through (its dedicated VL
+  models sit behind the dashboard consent gate)
 - **Conversation memory** in the browser session (last 20 turns are sent
   as context; the backend itself is stateless)
 - **Friendly error handling** — provider 429s and consent gates become

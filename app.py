@@ -11,6 +11,8 @@ Backend: FastAPI. Frontend: a single static page (static/index.html).
 Run:  uvicorn app:app --host 0.0.0.0 --port 8000
 """
 
+import base64
+import io
 import json
 import os
 import urllib.parse
@@ -65,6 +67,57 @@ SYSTEM_PROMPT = (
 )
 
 MAX_HISTORY = 20  # keep the last N messages to bound token usage
+
+MAX_FILE_BYTES = 8 * 1024 * 1024  # decoded attachment size cap
+MAX_FILE_CHARS = 40_000  # extracted-text cap folded into the prompt
+
+
+def extract_attachment(att: dict) -> str | None:
+    """Turn an attachment {name, data_b64} into prompt text, or None.
+
+    PDFs are parsed with pypdf; text-like files are decoded as UTF-8.
+    Returns None for anything else (e.g. images — handled separately).
+    """
+    if not isinstance(att, dict):
+        return None
+    name = str(att.get("name") or "file")
+    try:
+        raw = base64.b64decode(att.get("data_b64") or "", validate=True)
+    except Exception:
+        return None
+    if not raw or len(raw) > MAX_FILE_BYTES:
+        return None
+    text = ""
+    if name.lower().endswith(".pdf") or raw[:5] == b"%PDF-":
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(raw))
+            text = "\n".join((page.extract_text() or "") for page in reader.pages)
+        except Exception:
+            return None
+    elif name.lower().endswith((".txt", ".md", ".csv", ".log", ".json")):
+        text = raw.decode("utf-8", errors="replace")
+    else:
+        return None
+    text = text.strip()
+    if not text:
+        return None
+    if len(text) > MAX_FILE_CHARS:
+        text = text[:MAX_FILE_CHARS] + "\n[... file truncated ...]"
+    return f"[Attached file: {name}]\n{text}\n[End of attached file]"
+
+
+def fold_attachments(messages: list) -> list:
+    """Prepend each message's extracted attachment text to its content."""
+    out = []
+    for m in messages:
+        if isinstance(m, dict) and m.get("attachment"):
+            extracted = extract_attachment(m["attachment"])
+            if extracted:
+                m = {**m, "content": extracted + "\n\n" + str(m.get("content") or "")}
+        out.append(m)
+    return out
 
 app = FastAPI(title="AI Chatbot (Groq + UnoRouter)")
 
@@ -183,7 +236,9 @@ async def chat(request: Request):
             status_code=500,
         )
 
-    # Keep only well-formed user/assistant turns, cap the history, add the system prompt.
+    # Fold any file attachments into their messages, then keep only
+    # well-formed user/assistant turns, cap the history, add the system prompt.
+    messages = fold_attachments(messages)
     clean = [
         {"role": m["role"], "content": str(m["content"])}
         for m in messages
