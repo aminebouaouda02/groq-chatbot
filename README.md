@@ -1,24 +1,34 @@
 # Groq Chatbot
 
-A fast, streaming chatbot built on **Groq's free-tier LLMs**.
-FastAPI backend + a single-page chat UI. The browser only talks to this
-server — the Groq API key stays server-side in `.env` and is never exposed
-to the client.
+A fast, streaming chatbot over **free-tier LLMs from two providers**:
+**Groq** (the default engine — own free quota, LPU-fast) and **UnoRouter**
+(a free relay whose models ride a shared pool). FastAPI backend + a
+single-page chat UI. The browser only talks to this server — API keys stay
+server-side in `.env` and are never exposed to the client.
 
 ## Features
 
-- **Streaming answers** (server-sent events relayed from Groq) — replies
-  appear token by token, almost instantly thanks to Groq's LPU inference
-- **Model picker** — the chat models Groq's free tier currently serves
-  (verified live on 2026-12-01):
-  - `qwen/qwen3.8-27b` — balanced (default)
-  - `openai/gpt-oss-120b` — strongest reasoning
-  - `openai/gpt-oss-20b` — fast
-  - `allam-2-7b` — Arabic specialist
+- **Streaming answers** (server-sent events) — replies appear token by
+  token, almost instantly thanks to Groq's LPU inference
+- **Model picker, two providers** (every model verified live on 2026-12-01):
+  - Groq: `qwen/qwen3.8-27b` (default) · `openai/gpt-oss-120b` ·
+    `openai/gpt-oss-20b` · `allam-2-7b` (Arabic)
+  - UnoRouter free relay: `gemini-3.6-flash:free` · `claude-haiku-5-5:free` ·
+    `codestral-latest:free` (code) · `allam-2-7b:free` (Arabic).
+    Only free models that answer **without a dashboard consent** are
+    listed — several others are consent-gated, and some are flaky or
+    pool-limited, so they are deliberately excluded
+- **Automatic fallback** — a UnoRouter pick that hits the shared pool's
+  per-minute limit (or a consent gate) is retried once on the Groq
+  default, with a note shown in the UI
+- **Thinking mode** — a header toggle; when a model exposes a reasoning
+  trace (dedicated reasoning fields, e.g. GPT-OSS on Groq, or `<think>`
+  blocks), it streams into a collapsible "Thinking" panel, separate from
+  the answer. Models that don't expose a trace simply answer normally
 - **Conversation memory** in the browser session (last 20 turns are sent
   as context; the backend itself is stateless)
-- **Friendly error handling** — a Groq 429 becomes "free-tier limit
-  reached, wait or switch model" instead of a raw error
+- **Friendly error handling** — provider 429s and consent gates become
+  plain-language messages instead of raw errors
 - `/health` endpoint reporting status, default model and key presence
 
 > ⚠️ Groq rotates its free catalog without notice (Llama 3.3 70B and

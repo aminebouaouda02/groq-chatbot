@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Groq Chatbot</title>
+<title>AI Chatbot — Groq + UnoRouter</title>
 <style>
   :root {
     --bg: #0f1115; --panel: #171a21; --bubble-user: #2563eb; --bubble-bot: #1f2430;
@@ -33,20 +33,25 @@
   #send { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; padding: 11px 18px; border-radius: 12px; }
   #send:disabled { opacity: .5; cursor: default; }
   .hint { max-width: 860px; margin: 8px auto 0; font-size: 12px; color: var(--muted); text-align: center; }
+  #think.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  details.think { align-self: flex-start; max-width: 82%; background: transparent; border: 1px dashed var(--border); border-radius: 12px; padding: 8px 12px; font-size: 13.5px; color: var(--muted); }
+  details.think summary { cursor: pointer; font-weight: 600; color: var(--muted); }
+  details.think .thinkbody { white-space: pre-wrap; word-wrap: break-word; line-height: 1.5; margin-top: 6px; }
 </style>
 </head>
 <body>
 <header>
-  <h1>Groq <span>Chatbot</span></h1>
+  <h1>AI <span>Chatbot</span></h1>
   <div class="spacer"></div>
   <select id="model" title="Model"></select>
+  <button id="think" title="Show the model's reasoning (works with reasoning models)">Thinking</button>
   <button id="newchat" title="Start a new conversation">New chat</button>
 </header>
 
 <main id="chat">
   <div class="empty" id="empty">
     <h2>Ask me anything</h2>
-    <p>Powered by Groq — answers stream in almost instantly.</p>
+    <p>Free models from Groq and UnoRouter — answers stream in almost instantly.</p>
   </div>
 </main>
 
@@ -55,7 +60,7 @@
     <textarea id="input" rows="1" placeholder="Type your message… (Enter to send, Shift+Enter for a new line)"></textarea>
     <button id="send">Send</button>
   </div>
-  <p class="hint">Free-tier Groq models — daily limits apply per model.</p>
+  <p class="hint">Groq is the reliable default. UnoRouter's free pool is shared and can be busy at peak times — a busy UnoRouter pick falls back to Groq automatically.</p>
 </footer>
 
 <script>
@@ -63,21 +68,45 @@ const chatEl = document.getElementById('chat');
 const inputEl = document.getElementById('input');
 const sendBtn = document.getElementById('send');
 const modelEl = document.getElementById('model');
+const thinkBtn = document.getElementById('think');
 let history = [];   // [{role, content}] user/assistant turns only
 let busy = false;
+let thinkingOn = false;
+
+thinkBtn.addEventListener('click', () => {
+  thinkingOn = !thinkingOn;
+  thinkBtn.classList.toggle('on', thinkingOn);
+});
 
 async function loadModels() {
   try {
     const r = await fetch('/api/models');
     const d = await r.json();
     modelEl.innerHTML = '';
+    const groups = { groq: 'Groq — free tier', unorouter: 'UnoRouter — free relay' };
+    const groupEls = {};
     for (const m of d.models) {
+      if (!groupEls[m.provider]) {
+        const g = document.createElement('optgroup');
+        g.label = groups[m.provider] || m.provider;
+        modelEl.appendChild(g);
+        groupEls[m.provider] = g;
+      }
       const o = document.createElement('option');
-      o.value = m.id; o.textContent = m.label;
-      if (m.id === d.default) o.selected = true;
-      modelEl.appendChild(o);
+      o.value = m.value; o.textContent = m.label;
+      if (m.value === d.default) o.selected = true;
+      groupEls[m.provider].appendChild(o);
     }
   } catch (e) { /* picker stays empty; server default still applies */ }
+}
+
+function showNote(text) {
+  const div = document.createElement('div');
+  div.className = 'msg';
+  div.style.cssText = 'align-self:center;background:transparent;color:var(--muted);font-size:13px;border:1px dashed var(--border)';
+  div.textContent = text;
+  chatEl.appendChild(div);
+  chatEl.scrollTop = chatEl.scrollHeight;
 }
 
 function addBubble(role, text) {
@@ -98,12 +127,51 @@ async function send() {
   addBubble('user', text);
   history.push({ role: 'user', content: text });
   const bubble = addBubble('assistant', '');
-  let answer = '';
+  let answer = '';      // final answer text (reasoning excluded)
+  let reasoned = '';    // reasoning from dedicated delta fields
+  let raw = '';         // raw content, may contain <think> blocks
+  let thinkPanel = null, thinkBody = null, thinkSummary = null;
+
+  function ensureThinkPanel() {
+    if (thinkPanel) return;
+    thinkPanel = document.createElement('details');
+    thinkPanel.className = 'think';
+    thinkPanel.open = true;
+    thinkSummary = document.createElement('summary');
+    thinkSummary.textContent = 'Thinking…';
+    thinkBody = document.createElement('div');
+    thinkBody.className = 'thinkbody';
+    thinkPanel.appendChild(thinkSummary);
+    thinkPanel.appendChild(thinkBody);
+    chatEl.insertBefore(thinkPanel, bubble);
+  }
+
+  function renderThink() {
+    // Split raw content on <think>…</think>; combine with field reasoning.
+    let tagged = '';
+    let rest = raw;
+    const open = rest.indexOf('<think>');
+    if (open >= 0) {
+      const close = rest.indexOf('</think>', open);
+      tagged = close >= 0 ? rest.slice(open + 7, close) : rest.slice(open + 7);
+      answer = (close >= 0 ? rest.slice(0, open) + rest.slice(close + 8) : rest.slice(0, open)).trimStart();
+    } else {
+      answer = raw;
+    }
+    const all = (reasoned + tagged).trim();
+    if (all) {
+      ensureThinkPanel();
+      thinkBody.textContent = all;
+    }
+    bubble.textContent = answer;
+    chatEl.scrollTop = chatEl.scrollHeight;
+  }
+
   try {
     const r = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: history, model: modelEl.value || undefined, stream: true })
+      body: JSON.stringify({ messages: history, model: modelEl.value || undefined, stream: true, thinking: thinkingOn })
     });
     const reader = r.body.getReader();
     const decoder = new TextDecoder();
@@ -122,19 +190,22 @@ async function send() {
         try {
           const j = JSON.parse(data);
           if (j.error) throw new Error(j.error);
-          const delta = j.choices?.[0]?.delta?.content || '';
-          answer += delta;
-          bubble.textContent = answer;
-          chatEl.scrollTop = chatEl.scrollHeight;
+          if (j.fallback) { showNote(j.note); continue; }
+          const d = j.choices?.[0]?.delta || {};
+          if (d.reasoning_content || d.reasoning) reasoned += (d.reasoning_content || d.reasoning);
+          if (d.content) raw += d.content;
+          if (d.content || d.reasoning_content || d.reasoning) renderThink();
         } catch (e) {
           if (e.message && !e.message.includes('JSON')) throw e;
         }
       }
     }
     if (!answer) bubble.textContent = '(empty reply)';
+    if (thinkPanel) { thinkPanel.open = false; thinkSummary.textContent = 'Thought process'; }
     history.push({ role: 'assistant', content: answer });
   } catch (e) {
     bubble.remove();
+    thinkPanel?.remove();
     addBubble('error', e.message || 'Something went wrong.');
     history.pop(); // drop the unanswered user turn so a retry is clean
   } finally {
